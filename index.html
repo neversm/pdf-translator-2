@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDF Translator (GPT-4.1)</title>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+
+<style>
+:root{
+  --blue:#2f6bff; --blue-dark:#1f4fd0;
+  --ink:#2b2f36; --muted:#8b929c; --line:#e3e6ea;
+  --bg:#f5f6f8; --panel:#ffffff; --radius:10px;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  background:var(--bg);color:var(--ink);
+  display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden;
+}
+
+/* top bar */
+#topbar{
+  flex:0 0 auto;display:flex;align-items:center;gap:14px;
+  padding:10px 16px;background:var(--panel);border-bottom:2px solid var(--blue);
+}
+#topbar .title{font-size:15px;font-weight:700}
+#topbar .title small{color:var(--muted);font-weight:600;margin-left:6px}
+#langwrap{display:flex;align-items:center;gap:8px}
+#langwrap label{font-size:12px;color:var(--muted);font-weight:600}
+#lang{
+  font:inherit;font-size:13px;font-weight:600;color:var(--ink);
+  border:1px solid var(--line);border-radius:8px;padding:6px 10px;background:#fff;cursor:pointer;
+}
+#status{margin-left:auto;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:7px}
+#status .spin{width:11px;height:11px;border:2px solid #c5cdd9;border-top-color:var(--blue);
+  border-radius:50%;animation:spin .8s linear infinite;display:none}
+#status.busy .spin{display:inline-block}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* workspace: 50/50 */
+#workspace{flex:1 1 auto;display:flex;min-height:0;position:relative}
+.pane{flex:1 1 50%;min-width:0;display:flex;flex-direction:column;min-height:0}
+.pane + .pane{border-left:1px solid var(--line)}
+.pane .phead{flex:0 0 auto;padding:7px 14px;font-size:11px;font-weight:700;text-transform:uppercase;
+  letter-spacing:.05em;color:var(--muted);background:#fafbfc;border-bottom:1px solid var(--line)}
+.scroll{flex:1 1 auto;overflow:auto;padding:16px;display:flex;flex-direction:column;align-items:center;gap:14px;background:#eef0f3}
+.pagebox{position:relative;background:#fff;box-shadow:0 2px 14px rgba(20,30,50,.18);border-radius:2px}
+.pagebox canvas{display:block;border-radius:2px}
+.pagebox.ph{display:flex;align-items:center;justify-content:center;color:#aab2bd;font-size:13px}
+
+/* dropzone */
+#dropzone{
+  position:absolute;inset:0;z-index:10;background:#f3f5f8;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  color:var(--muted);text-align:center;cursor:pointer;
+}
+#dropzone.hide{display:none}
+#dropzone.drag{background:#e9f0ff;color:var(--blue-dark)}
+#dropzone .big{font-size:44px;margin-bottom:10px}
+#dropzone .t{font-size:17px;font-weight:700;color:var(--ink)}
+#dropzone .s{font-size:13px;margin-top:6px;max-width:420px}
+
+/* bottom bar */
+#bottombar{
+  flex:0 0 auto;display:flex;align-items:center;gap:12px;
+  padding:9px 16px;background:#fff;border-top:1px solid var(--line);
+}
+#tracker{display:flex;align-items:center;gap:8px;margin:0 auto;font-size:13px;color:var(--ink)}
+#tracker button{border:1px solid var(--line);background:#fff;border-radius:7px;width:30px;height:28px;cursor:pointer;font-size:14px}
+#tracker button:hover{background:#f0f2f5}
+#tracker button:disabled{opacity:.35;cursor:not-allowed}
+.btn{
+  border:none;border-radius:9px;padding:9px 16px;font:inherit;font-size:13px;font-weight:700;
+  cursor:pointer;color:#fff;background:var(--blue);
+}
+.btn:hover{background:var(--blue-dark)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.ghost{background:#fff;color:var(--ink);border:1px solid var(--line)}
+.btn.ghost:hover{background:#f0f2f5}
+#downloadBtn{margin-left:0}
+
+.hidden{display:none !important}
+@media (max-width:780px){
+  #workspace{flex-direction:column}
+  .pane + .pane{border-left:none;border-top:1px solid var(--line)}
+}
+</style>
+</head>
+<body>
+
+<div id="topbar">
+  <div class="title">PDF Translator <small>faithful copy, translated</small></div>
+  <div id="langwrap">
+    <label for="lang">Direction</label>
+    <select id="lang">
+      <option value="english|spanish" selected>English → Spanish</option>
+      <option value="spanish|english">Spanish → English</option>
+    </select>
+  </div>
+  <div id="status"><span class="spin"></span><span id="statusText"></span></div>
+</div>
+
+<div id="workspace">
+  <div class="pane">
+    <div class="phead">Original</div>
+    <div class="scroll" id="leftScroll"></div>
+  </div>
+  <div class="pane">
+    <div class="phead">Translated</div>
+    <div class="scroll" id="rightScroll"></div>
+  </div>
+
+  <div id="dropzone">
+    <div class="big">⬇︎</div>
+    <div class="t">Drop a PDF here</div>
+    <div class="s">or click to browse. The translated copy keeps the original layout and positions.
+      (Phase 1 handles PDFs with real text; scanned/image PDFs come later.)</div>
+  </div>
+</div>
+
+<div id="bottombar">
+  <button class="btn" id="translateBtn" disabled>Translate</button>
+  <div id="tracker" class="hidden">
+    <button id="prevPage" title="Previous">‹</button>
+    <span>Page <span id="curPage">1</span> of <span id="numPages">0</span></span>
+    <button id="nextPage" title="Next">›</button>
+  </div>
+  <button class="btn ghost" id="downloadBtn" disabled>⬇ Download PDF</button>
+</div>
+
+<input type="file" id="fileInput" accept="application/pdf" class="hidden">
+
+<script type="module">
+/* =========================================================================
+   CONFIG  —  uses your existing GitHub Models proxy (pdf-chat-proxy Worker)
+   ========================================================================= */
+const CONFIG = {
+  // Reuse your existing Cloudflare Worker that proxies GitHub Models
+  // (the same one your chat app uses — it holds your token server-side).
+  PROXY_URL: "https://pdf-chat-proxy.nevers225.workers.dev",
+  MODEL: "openai/gpt-4.1",   // smart translator; try openai/gpt-4o if you want it faster/cheaper
+  FONT: "serif",             // "serif" (Times) or "sans-serif" (Helvetica) — affects preview + downloaded PDF
+  BATCH: 40,                 // lines per request to the model
+  CONCURRENCY: 2             // parallel requests (GPT-4.1 is rate-limited; keep low)
+};
+
+pdfjsLib.GlobalWorkerOptions.workerSrc =
+  "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+/* =========================================================================
+   STATE
+   ========================================================================= */
+let pdfDoc = null;
+let numPages = 0;
+let pageDims = {};     // p -> {w,h} unscaled (PDF points)
+let pageLines = {};    // p -> [{text, x0, f, fontSize, width, translated}]
+let displayScale = 1;  // CSS px per PDF point (fit to pane width)
+let translatedCanvases = {}; // p -> canvas (for download)
+let curPage = 1;
+
+const leftScroll  = document.getElementById('leftScroll');
+const rightScroll = document.getElementById('rightScroll');
+const dropzone    = document.getElementById('dropzone');
+const fileInput   = document.getElementById('fileInput');
+const langSel     = document.getElementById('lang');
+const translateBtn= document.getElementById('translateBtn');
+const downloadBtn = document.getElementById('downloadBtn');
+const tracker     = document.getElementById('tracker');
+const curPageEl   = document.getElementById('curPage');
+const numPagesEl  = document.getElementById('numPages');
+const prevBtn     = document.getElementById('prevPage');
+const nextBtn     = document.getElementById('nextPage');
+const statusEl    = document.getElementById('status');
+const statusText  = document.getElementById('statusText');
+
+function setStatus(text, busy){
+  statusText.textContent = text || '';
+  statusEl.classList.toggle('busy', !!busy);
+}
+
+/* =========================================================================
+   FILE LOADING
+   ========================================================================= */
+dropzone.onclick = ()=> fileInput.click();
+fileInput.onchange = (e)=>{ if(e.target.files[0]) loadPDF(e.target.files[0]); fileInput.value=''; };
+['dragenter','dragover'].forEach(ev=> dropzone.addEventListener(ev, e=>{ e.preventDefault(); dropzone.classList.add('drag'); }));
+['dragleave','drop'].forEach(ev=> dropzone.addEventListener(ev, e=>{ e.preventDefault(); dropzone.classList.remove('drag'); }));
+dropzone.addEventListener('drop', e=>{ const f=e.dataTransfer.files[0]; if(f) loadPDF(f); });
+
+async function loadPDF(file){
+  if(file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)){
+    alert('Please drop a PDF. (Image/scan support is Phase 2.)'); return;
+  }
+  try{
+    setStatus('Reading PDF…', true);
+    const buf = await file.arrayBuffer();
+    pdfDoc = await pdfjsLib.getDocument({data:buf}).promise;
+    numPages = pdfDoc.numPages;
+    pageDims = {}; pageLines = {}; translatedCanvases = {};
+    dropzone.classList.add('hide');
+    tracker.classList.remove('hidden');
+    numPagesEl.textContent = numPages;
+    downloadBtn.disabled = true;
+
+    computeScale();
+    rightScroll.innerHTML = '';
+    leftScroll.innerHTML = '';
+
+    // extract + render originals, extract line groups for translation
+    for(let p=1; p<=numPages; p++){
+      setStatus('Loading page '+p+' / '+numPages, true);
+      await renderOriginal(p);
+      await extractLines(p);
+      // placeholder on the translated side
+      const ph = document.createElement('div');
+      ph.className = 'pagebox ph';
+      ph.dataset.page = p;
+      ph.style.width  = Math.round(pageDims[p].w*displayScale)+'px';
+      ph.style.height = Math.round(pageDims[p].h*displayScale)+'px';
+      ph.textContent = 'Awaiting translation…';
+      rightScroll.appendChild(ph);
+    }
+    setStatus('Ready — choose a direction and press Translate', false);
+    translateBtn.disabled = false;
+    curPage = 1; updateTracker();
+  }catch(err){
+    setStatus('', false);
+    alert('Could not open PDF: ' + err.message);
+  }
+}
+
+function computeScale(){
+  // fit page width to the pane (minus padding)
+  const paneW = leftScroll.clientWidth - 36;
+  // use first page width as reference; clamp scale
+  // (computed lazily per page below if sizes differ)
+  displayScale = 1; // set per page in render using its own width
+  void paneW;
+}
+function scaleFor(p){
+  const paneW = leftScroll.clientWidth - 36;
+  const w = (pageDims[p] && pageDims[p].w) || 612;
+  return Math.max(0.4, Math.min(paneW / w, 3));
+}
+
+async function renderOriginal(p){
+  const page = await pdfDoc.getPage(p);
+  const vp1 = page.getViewport({scale:1});
+  pageDims[p] = { w: vp1.width, h: vp1.height };
+  const scale = scaleFor(p);
+  const dpr = Math.min(window.devicePixelRatio||1, 2);
+  const viewport = page.getViewport({scale: scale*dpr});
+
+  const box = document.createElement('div');
+  box.className = 'pagebox';
+  box.dataset.page = p;
+  box.style.width  = Math.round(vp1.width*scale)+'px';
+  box.style.height = Math.round(vp1.height*scale)+'px';
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+  canvas.style.width  = Math.round(vp1.width*scale)+'px';
+  canvas.style.height = Math.round(vp1.height*scale)+'px';
+  box.appendChild(canvas);
+  leftScroll.appendChild(box);
+  await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+}
+
+/* group text items into lines, capturing position + size for faithful re-layout */
+async function extractLines(p){
+  const page = await pdfDoc.getPage(p);
+  const tc = await page.getTextContent();
+  const items = tc.items
+    .map(it=>{
+      const tr = it.transform;
+      return {
+        str: it.str,
+        x: tr[4], f: tr[5],
+        fontSize: Math.hypot(tr[2], tr[3]) || it.height || 10,
+        width: it.width || 0
+      };
+    })
+    .filter(it=> it.str !== undefined && it.str !== null);
+
+  // sort top-to-bottom (larger f first), then left-to-right
+  items.sort((a,b)=> (b.f - a.f) || (a.x - b.x));
+
+  const lines = [];
+  let cur = null;
+  for(const it of items){
+    if(!it.str.length) continue;
+    const tol = Math.max(2, it.fontSize*0.4);
+    if(cur && Math.abs(it.f - cur.f) <= tol){
+      // same line — append (insert a space if there's a visible gap)
+      const prevEnd = cur._lastX + cur._lastW;
+      const gap = it.x - prevEnd;
+      if(gap > it.fontSize*0.25 && !/\s$/.test(cur.text) && !/^\s/.test(it.str)) cur.text += ' ';
+      cur.text += it.str;
+      cur._lastX = it.x; cur._lastW = it.width;
+      cur.width = (it.x + it.width) - cur.x0;
+      cur.fontSize = Math.max(cur.fontSize, it.fontSize);
+    } else {
+      if(cur && cur.text.trim()) lines.push(cur);
+      cur = { text: it.str, x0: it.x, f: it.f, fontSize: it.fontSize,
+              width: it.width, _lastX: it.x, _lastW: it.width };
+    }
+  }
+  if(cur && cur.text.trim()) lines.push(cur);
+  pageLines[p] = lines;
+}
+
+/* =========================================================================
+   TRANSLATION
+   ========================================================================= */
+langSel.onchange = ()=>{ /* allow re-translate with new direction */ if(pdfDoc){ translateBtn.disabled=false; } };
+
+translateBtn.onclick = translateAll;
+
+async function translateAll(){
+  if(!pdfDoc) return;
+  translateBtn.disabled = true; downloadBtn.disabled = true;
+  const [source_lang, target_lang] = langSel.value.split('|');
+
+  // flatten all lines
+  const all = [];
+  for(let p=1; p<=numPages; p++) (pageLines[p]||[]).forEach(l=> all.push(l));
+  const texts = all.map(l=> l.text);
+
+  // build batches
+  const batches = [];
+  for(let i=0;i<texts.length;i+=CONFIG.BATCH) batches.push([i, texts.slice(i, i+CONFIG.BATCH)]);
+
+  let done = 0;
+  setStatus('Translating 0 / '+texts.length, true);
+
+  // simple concurrency pool
+  let next = 0;
+  async function worker(){
+    while(next < batches.length){
+      const idx = next++;
+      const [start, slice] = batches[idx];
+      const out = await translateBatch(slice, source_lang, target_lang);
+      for(let j=0;j<out.length;j++) all[start+j].translated = out[j];
+      done += slice.length;
+      setStatus('Translating '+done+' / '+texts.length, true);
+    }
+  }
+  try{
+    await Promise.all(Array.from({length: CONFIG.CONCURRENCY}, worker));
+  }catch(err){
+    setStatus('Translation failed', false);
+    alert('Translation error: ' + err.message + '\n\nCheck CONFIG.PROXY_URL points at your GitHub Models Worker, and that its token is valid.');
+    translateBtn.disabled = false;
+    return;
+  }
+
+  // render translated pages
+  setStatus('Rendering translated copy…', true);
+  for(let p=1; p<=numPages; p++) renderTranslated(p);
+  setStatus('Done', false);
+  downloadBtn.disabled = false;
+  translateBtn.disabled = false;
+}
+
+async function translateBatch(lines, source_lang, target_lang){
+  const sys =
+`You are a professional translator. Translate each string in the user's JSON array "lines" from ${source_lang} to ${target_lang}.
+Rules:
+- Return ONLY a JSON object {"translations":[...]} with EXACTLY the same number of items, in the same order.
+- Item i must be the translation of lines[i]. Use the surrounding lines as context so sentences that span multiple lines read naturally.
+- Translate proper nouns naturally and consistently (adapt personal names to the target language where conventional, e.g. Alexander→Alejandro, Darius→Darío).
+- Leave numbers, dates, and lines that are only punctuation/underscores unchanged.
+- Do NOT merge, split, reorder, add, or remove items. Produce natural, fluent ${target_lang}.`;
+
+  const body = {
+    model: CONFIG.MODEL,
+    messages: [
+      { role:'system', content: sys },
+      { role:'user', content: JSON.stringify({ lines }) }
+    ],
+    temperature: 0.2,
+    max_tokens: 8000,
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "translations",
+        strict: true,
+        schema: {
+          type: "object",
+          additionalProperties: false,
+          properties: { translations: { type: "array", items: { type: "string" } } },
+          required: ["translations"]
+        }
+      }
+    }
+  };
+
+  const res = await fetch(CONFIG.PROXY_URL, {
+    method:'POST',
+    headers:{ 'Content-Type':'application/json' },
+    body: JSON.stringify(body)
+  });
+  if(!res.ok){
+    let d=''; try{ d=(await res.text()).slice(0,200); }catch(e){}
+    throw new Error('HTTP '+res.status+(d?(' — '+d):''));
+  }
+  const data = await res.json();
+  const content = data.choices?.[0]?.message?.content ?? '';
+  const parsed = parseJSONLoose(content);
+  let out = (parsed && Array.isArray(parsed.translations)) ? parsed.translations : [];
+  // guard against any length mismatch: keep original text where a translation is missing
+  if(out.length !== lines.length){
+    const fixed = [];
+    for(let i=0;i<lines.length;i++) fixed.push(out[i] != null ? String(out[i]) : lines[i]);
+    out = fixed;
+  }
+  return out;
+}
+
+function parseJSONLoose(s){
+  if(typeof s !== 'string') return null;
+  s = s.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  s = s.replace(/\x60\x60\x60json\s*|\s*\x60\x60\x60/gi, '').trim();
+  try{ return JSON.parse(s); }catch(e){}
+  const a = s.indexOf('{'), b = s.lastIndexOf('}');
+  if(a>=0 && b>a){ try{ return JSON.parse(s.slice(a,b+1)); }catch(e){} }
+  return null;
+}
+
+/* draw a faithful translated replica of page p onto a white canvas */
+function renderTranslated(p){
+  const dims = pageDims[p]; if(!dims) return;
+  const scale = scaleFor(p);
+  const dpr = Math.min(window.devicePixelRatio||1, 2);
+  const cssW = Math.round(dims.w*scale), cssH = Math.round(dims.h*scale);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.floor(cssW*dpr);
+  canvas.height = Math.floor(cssH*dpr);
+  canvas.style.width = cssW+'px';
+  canvas.style.height = cssH+'px';
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0,0,cssW,cssH);
+  ctx.fillStyle = '#111111';
+  ctx.textBaseline = 'alphabetic';
+
+  (pageLines[p]||[]).forEach(line=>{
+    const txt = (line.translated != null ? line.translated : line.text);
+    if(!txt || !txt.trim()) return;
+    let fontPx = Math.max(5, line.fontSize*scale);
+    const maxW = Math.max(8, line.width*scale);
+    ctx.font = fontPx+'px '+CONFIG.FONT;
+    let w = ctx.measureText(txt).width;
+    if(w > maxW*1.02){               // Spanish runs longer — shrink to fit the original box
+      fontPx = Math.max(4, fontPx * (maxW / w));
+      ctx.font = fontPx+'px '+CONFIG.FONT;
+    }
+    const x = line.x0*scale;
+    const y = (dims.h - line.f)*scale;   // PDF origin is bottom-left → flip
+    ctx.fillText(txt, x, y);
+  });
+
+  // swap into the right pane (replace placeholder)
+  const old = rightScroll.querySelector('.pagebox[data-page="'+p+'"]');
+  const box = document.createElement('div');
+  box.className = 'pagebox';
+  box.dataset.page = p;
+  box.style.width = cssW+'px';
+  box.style.height = cssH+'px';
+  box.appendChild(canvas);
+  if(old) rightScroll.replaceChild(box, old); else rightScroll.appendChild(box);
+  translatedCanvases[p] = canvas;
+}
+
+/* =========================================================================
+   DOWNLOAD  (write REAL selectable text at the original positions)
+   ========================================================================= */
+function sanitizePdfText(s){
+  // standard PDF fonts cover Latin-1/CP1252 (Spanish accents, ¿ ¡ “ ” — …);
+  // just drop zero-width/odd spaces that can confuse layout
+  return s.replace(/\u00a0/g,' ').replace(/[\u200b-\u200d\ufeff]/g,'');
+}
+
+downloadBtn.onclick = ()=>{
+  if(!Object.keys(pageLines).length) return;
+  const { jsPDF } = window.jspdf;
+  const fontName = (CONFIG.FONT === 'serif') ? 'times' : 'helvetica';
+  let pdf = null;
+
+  for(let p=1; p<=numPages; p++){
+    const dims = pageDims[p]; if(!dims) continue;
+    const w = dims.w, h = dims.h;                 // PDF points
+    if(!pdf) pdf = new jsPDF({ unit:'pt', format:[w,h] });
+    else pdf.addPage([w,h]);
+
+    pdf.setFont(fontName, 'normal');
+    pdf.setTextColor(17,17,17);
+
+    (pageLines[p]||[]).forEach(line=>{
+      let txt = (line.translated != null ? line.translated : line.text);
+      if(!txt || !txt.trim()) return;
+      txt = sanitizePdfText(txt);
+
+      let size = Math.max(4, line.fontSize);
+      pdf.setFontSize(size);
+      const maxW = Math.max(8, line.width);
+      let tw = pdf.getTextWidth(txt);
+      if(tw > maxW*1.02){                          // Spanish runs longer → shrink to fit the line's box
+        size = Math.max(3, size * (maxW / tw));
+        pdf.setFontSize(size);
+      }
+      const x = line.x0;
+      const y = h - line.f;                         // jsPDF y is the baseline, measured from the top
+      pdf.text(txt, x, y, { baseline:'alphabetic' });
+    });
+  }
+  if(pdf) pdf.save('translated.pdf');
+};
+
+/* =========================================================================
+   SCROLL SYNC + PAGE TRACKER
+   ========================================================================= */
+let syncing = false;
+function mirror(from, to){
+  if(syncing) return; syncing = true;
+  const ratio = from.scrollTop / Math.max(1, (from.scrollHeight - from.clientHeight));
+  to.scrollTop = ratio * (to.scrollHeight - to.clientHeight);
+  syncing = false;
+}
+leftScroll.addEventListener('scroll', ()=>{ mirror(leftScroll, rightScroll); updateCurPage(); });
+rightScroll.addEventListener('scroll', ()=>{ mirror(rightScroll, leftScroll); });
+
+function updateCurPage(){
+  const scTop = leftScroll.getBoundingClientRect().top;
+  let best = curPage, bestVis = -1;
+  leftScroll.querySelectorAll('.pagebox').forEach(box=>{
+    const r = box.getBoundingClientRect();
+    const top = Math.max(r.top, scTop);
+    const bot = Math.min(r.bottom, scTop + leftScroll.clientHeight);
+    const vis = bot - top;
+    if(vis > bestVis){ bestVis = vis; best = parseInt(box.dataset.page,10); }
+  });
+  if(best !== curPage){ curPage = best; updateTracker(); }
+}
+function updateTracker(){
+  curPageEl.textContent = curPage;
+  prevBtn.disabled = curPage<=1;
+  nextBtn.disabled = curPage>=numPages;
+}
+function goToPage(p){
+  p = Math.max(1, Math.min(numPages, p|0));
+  const box = leftScroll.querySelector('.pagebox[data-page="'+p+'"]');
+  if(box){ leftScroll.scrollTo({ top: box.offsetTop - 12, behavior:'smooth' }); curPage = p; updateTracker(); }
+}
+prevBtn.onclick = ()=> goToPage(curPage-1);
+nextBtn.onclick = ()=> goToPage(curPage+1);
+</script>
+</body>
+</html>
